@@ -1,4 +1,4 @@
-import type { AnyRouteRef, RouteRef } from '../refs';
+import type { AnyRouteRef, MountRef, RouteRef } from '../refs';
 import { ExternalRouteRef, isRouteRef, MountedRouteRef } from '../refs';
 
 /**
@@ -7,8 +7,8 @@ import { ExternalRouteRef, isRouteRef, MountedRouteRef } from '../refs';
 */
 export class RefScope {
   readonly children: RefScope[] = [];
-  readonly routes = new Map<RouteRef, string>();
-  readonly mounts = new Map<RouteRef, RefScope>();
+  readonly routes = new Map<RouteRef | MountRef, string>();
+  readonly mounts = new Map<MountRef, RefScope>();
   readonly bindings = new Map<ExternalRouteRef, { key: string; target: AnyRouteRef }>();
 
   constructor(
@@ -23,7 +23,7 @@ export class RefScope {
     return this.mountPoint === null ? 'the application' : `the engine at '${this.mountPoint}'`;
   }
 
-  addRoute(ref: RouteRef, fullName: string): void {
+  addRoute(ref: RouteRef | MountRef, fullName: string): void {
     let existing = this.routes.get(ref);
     if (existing !== undefined) {
       throw new Error(
@@ -62,7 +62,7 @@ export class RefScope {
     if (ref instanceof MountedRouteRef) {
       let mount = this.mounts.get(ref.mount);
       if (mount === undefined) {
-        throw new Error(`${ref.mount} is not an engine's mount in the route map of ${this.label}.`);
+        throw new Error(`${ref.mount} is not in the route map of ${this.label}.`);
       }
       return mount.resolve(ref.route);
     }
@@ -120,7 +120,7 @@ export class RefScope {
     );
   }
 
-  #explainMissing(ref: RouteRef): string {
+  #explainMissing(ref: RouteRef | MountRef): string {
     for (let scope = this.parent; scope !== null; scope = scope.parent) {
       let name = scope.routes.get(ref);
       if (name !== undefined) {
@@ -134,7 +134,8 @@ export class RefScope {
     if (below.length > 0) {
       return (
         `${ref} is a route of ${below.map((scope) => scope.label).join(' and ')}. From ${this.label}, ` +
-        `say which mount you mean: \`routeIn(mount, ref)\`.`
+        `say which mount you mean: \`routeIn(mount, ref)\`. If this is the engine's own code, ` +
+        `it is probably using the host's router service.`
       );
     }
     return `${ref} is not in the route map of ${this.label}.`;

@@ -3,7 +3,7 @@ import { assert } from '@ember/debug';
 import type { Nullable } from '@ember/-internals/utility-types';
 import type { MatchCallback } from 'route-recognizer';
 import type { EngineInfo, EngineRouteInfo } from './engines';
-import { isRouteRef, RouteRef, segmentsOf } from '../refs';
+import { isRouteRef, MountRef, RouteRef, segmentsOf } from '../refs';
 import type { ExternalRouteRef, RouteRefBindings } from '../refs';
 import { RefScope } from './ref-scope';
 
@@ -19,7 +19,7 @@ export interface RouteOptions {
 
 export interface MountOptions {
   path?: string;
-  as?: string | RouteRef<any>;
+  as?: string | MountRef<any>;
   resetNamespace?: boolean;
   routes?: (this: DSL) => void;
   // Set by the overload below, so that an engine's external routes can't go unbound.
@@ -97,7 +97,7 @@ export default class DSLImpl implements DSL {
     let callback: Nullable<DSLCallback> = null;
 
     assert(
-      `${String(nameOrRef)} can only be bound where an engine is mounted, not used in a route map.`,
+      `${String(nameOrRef)} can't be used as a route.`,
       !isRouteRef(nameOrRef) || nameOrRef instanceof RouteRef
     );
     let ref = nameOrRef instanceof RouteRef ? nameOrRef : undefined;
@@ -167,7 +167,7 @@ export default class DSLImpl implements DSL {
     }
   }
 
-  #assertMatches(ref: RouteRef, options: object, segments: string[]): void {
+  #assertMatches(ref: RouteRef | MountRef, options: object, segments: string[]): void {
     assert(
       `${ref} already has its path. Remove \`path\` from the route map.`,
       !('path' in options)
@@ -239,7 +239,7 @@ export default class DSLImpl implements DSL {
       options.routes ?? this.options.resolveRouteMap(_name)?.class;
     let name = _name;
 
-    let ref = options.as instanceof RouteRef ? options.as : undefined;
+    let ref = options.as instanceof MountRef ? options.as : undefined;
     let path = options.path;
 
     if (ref) {

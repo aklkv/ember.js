@@ -47,6 +47,7 @@ export interface RouteRefOptions {
 
 export class RouteRef<S extends readonly string[] = readonly string[]> {
   declare readonly [SEGMENTS]: S;
+  readonly kind = 'route';
 
   constructor(
     readonly name: string,
@@ -55,7 +56,7 @@ export class RouteRef<S extends readonly string[] = readonly string[]> {
 
   /** The dynamic segments the types know about: the parent's, then this route's. */
   get segments(): string[] {
-    return [...(this.options.parent?.segments ?? []), ...segmentsOf(this.options.path)];
+    return declaredSegments(this.options);
   }
 
   toString() {
@@ -63,8 +64,32 @@ export class RouteRef<S extends readonly string[] = readonly string[]> {
   }
 }
 
+/** An engine's mount in the route map of its host. */
+export class MountRef<S extends readonly string[] = readonly string[]> {
+  declare readonly [SEGMENTS]: S;
+  readonly kind = 'mount';
+
+  constructor(
+    readonly name: string,
+    readonly options: RouteRefOptions
+  ) {}
+
+  get segments(): string[] {
+    return declaredSegments(this.options);
+  }
+
+  toString() {
+    return `mountRef('${this.name}')`;
+  }
+}
+
+function declaredSegments({ parent, path }: RouteRefOptions): string[] {
+  return [...(parent?.segments ?? []), ...segmentsOf(path)];
+}
+
 export class ExternalRouteRef<S extends readonly string[] = readonly string[]> {
   declare readonly [SEGMENTS]: S;
+  readonly kind = 'external';
 
   constructor(readonly segments: readonly string[]) {}
 
@@ -76,9 +101,10 @@ export class ExternalRouteRef<S extends readonly string[] = readonly string[]> {
 /** A route of an engine, seen from the route map that mounts the engine. */
 export class MountedRouteRef<S extends readonly string[] = readonly string[]> {
   declare readonly [SEGMENTS]: S;
+  readonly kind = 'mounted';
 
   constructor(
-    readonly mount: RouteRef,
+    readonly mount: MountRef,
     readonly route: RouteRef | MountedRouteRef
   ) {}
 
@@ -89,12 +115,14 @@ export class MountedRouteRef<S extends readonly string[] = readonly string[]> {
 
 export type AnyRouteRef<S extends readonly string[] = readonly string[]> =
   | RouteRef<S>
+  | MountRef<S>
   | MountedRouteRef<S>
   | ExternalRouteRef<S>;
 
 export function isRouteRef(value: unknown): value is AnyRouteRef {
   return (
     value instanceof RouteRef ||
+    value instanceof MountRef ||
     value instanceof MountedRouteRef ||
     value instanceof ExternalRouteRef
   );
@@ -118,6 +146,17 @@ export function routeRef<
   return new RouteRef(name, options);
 }
 
+export function mountRef<
+  const P extends string = '',
+  R extends RouteRef<any> | undefined = undefined,
+>(
+  name: string,
+  options: { path?: P; parent?: R; resetNamespace?: boolean } = {}
+): MountRef<[...ParentSegments<R>, ...SegmentsOf<P>]> {
+  assert(`A mount reference needs a name, got ${String(name)}.`, typeof name === 'string' && name);
+  return new MountRef(name, options);
+}
+
 export function externalRouteRef<const S extends readonly string[] = []>(
   segments?: S
 ): ExternalRouteRef<S> {
@@ -125,7 +164,7 @@ export function externalRouteRef<const S extends readonly string[] = []>(
 }
 
 export function routeIn<M extends readonly string[], S extends readonly string[]>(
-  mount: RouteRef<M>,
+  mount: MountRef<M>,
   route: RouteRef<S> | MountedRouteRef<S>
 ): MountedRouteRef<[...M, ...S]> {
   return new MountedRouteRef(mount, route);

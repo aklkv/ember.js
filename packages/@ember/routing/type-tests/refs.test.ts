@@ -1,7 +1,7 @@
 import type Owner from '@ember/owner';
 import Router from '@ember/routing/router';
 import RouterService from '@ember/routing/router-service';
-import { externalRouteRef, routeIn, routeRef } from '@ember/routing/refs';
+import { externalRouteRef, mountRef, routeIn, routeRef } from '@ember/routing/refs';
 
 const router = new RouterService({} as Owner);
 
@@ -46,13 +46,15 @@ const org = routeRef('org', { path: '/orgs/:org_id' });
 const account = routeRef('account');
 const hostItem = routeRef('item', { path: '/items/:id' });
 const nested = routeRef('nested', { path: '/:a/x/:b' });
-const orgBlog = routeRef('blog', { parent: org });
+const orgBlog = mountRef('blog', { parent: org });
 
 router.transitionTo(orgBlog, 1);
 router.transitionTo(routeIn(orgBlog, post), 1, 2, 3);
-router.transitionTo(routeIn(orgBlog, routeIn(routeRef('comments'), item2())), 1, 2);
+router.transitionTo(routeIn(orgBlog, routeIn(mountRef('comments'), item2())), 1, 2);
 // @ts-expect-error too many models
 router.transitionTo(routeIn(orgBlog, post), 1, 2, 3, 4);
+// @ts-expect-error `account` is a route, not a mount
+routeIn(account, post);
 // @ts-expect-error an external reference has no route inside a mount
 routeIn(orgBlog, home);
 
@@ -71,6 +73,12 @@ Router.map(function () {
   });
   // @ts-expect-error an external reference is not a route
   this.route(home);
+  // @ts-expect-error a mount is not a route
+  this.route(orgBlog);
+  // @ts-expect-error a route is not a mount
+  this.mount('shop', { ...shop, as: account });
+  // @ts-expect-error `account` is not an external reference
+  this.mount('shop', { ...shop, externalRoutes: { home: account }, bind: { home: account } });
   // @ts-expect-error the reference has the path already
   this.route(account, { path: '/over' });
 

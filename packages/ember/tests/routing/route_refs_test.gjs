@@ -5,7 +5,7 @@ import { click, find, render, visit } from '@ember/test-helpers';
 import Component from '@glimmer/component';
 import Engine, { getEngineParent } from '@ember/engine';
 import Router from '@ember/routing/router';
-import { externalRouteRef, routeIn, routeRef } from '@ember/routing/refs';
+import { externalRouteRef, mountRef, routeIn, routeRef } from '@ember/routing/refs';
 import { LinkTo } from '@ember/routing';
 import { service } from '@ember/service';
 import { array, hash } from '@ember/helper';
@@ -26,7 +26,7 @@ const blogAuthor = externalRouteRef(['author_id']);
 // The `comments` engine's routes. `blog` mounts it.
 const thread = routeRef('thread', { path: '/threads/:thread_id' });
 const commentsUp = externalRouteRef();
-const commentsMount = routeRef('comments');
+const commentsMount = mountRef('comments');
 
 const comments = {
   routes() {
@@ -45,8 +45,8 @@ const blog = {
 };
 
 // The host's mounts of `blog`.
-const mainBlog = routeRef('blog');
-const teamBlog = routeRef('team-blog', { path: '/news', parent: org });
+const mainBlog = mountRef('blog');
+const teamBlog = mountRef('team-blog', { path: '/news', parent: org });
 
 // A component that the host and the engine both use.
 const Crumb = <template>
@@ -204,12 +204,18 @@ module('Route references', function (hooks) {
     assert.true(router.isActive(post, 'p1'));
     assert.false(router.isActive(post, 'p9'));
     assert.strictEqual(router.currentRouteName, 'blog.post', 'names are the full ones');
+    assert.throws(
+      () => router.urlFor('post', 'p1'),
+      /The router service of an engine takes route references, not names. Got 'post'/
+    );
 
     await router.transitionTo(post, 'p4');
     assert.strictEqual(host.currentURL, '/blog/posts/p4');
     await router.refresh(post);
     await router.replaceWith(blogAuthor, 'a7');
     assert.strictEqual(host.currentURL, '/authors/a7');
+    await router.transitionTo('/about');
+    assert.strictEqual(host.currentURL, '/about', 'URLs work');
 
     await visit('/orgs/o1/news');
     await owners['org.team-blog'].router.transitionTo(post, 'p5');
@@ -268,7 +274,7 @@ module('Route references', function (hooks) {
 
   test('a sibling engine can be the target of a binding', async function (assert) {
     let profile = routeRef('profile', { path: '/:user_id' });
-    let users = routeRef('users');
+    let users = mountRef('users');
     this.owner.register(
       'engine:users',
       class extends Engine {
@@ -325,6 +331,10 @@ module('Route references', function (hooks) {
       () => owners.blog.router.urlFor(blogHome),
       /it is probably using the host's router service/
     );
+    assert.throws(
+      () => owners.blog.router.urlFor(post, 'p1'),
+      /it is probably using the host's router service/
+    );
     assert.strictEqual(hrefOf('#home'), '/', '<LinkTo> does not use that service');
   });
 
@@ -350,8 +360,8 @@ module('Route references', function (hooks) {
       /The external route 'home' belongs to the engine at 'blog' and the engine at 'org.team-blog', but it was used from the application/
     );
     assert.throws(
-      () => host.urlFor(routeIn(about, post), 'p1'),
-      /routeRef\('about'\) is not an engine's mount in the route map of the application/
+      () => host.urlFor(routeIn(mountRef('gone'), post), 'p1'),
+      /mountRef\('gone'\) is not in the route map of the application/
     );
     assert.throws(
       () => host.urlFor(routeRef('stray')),

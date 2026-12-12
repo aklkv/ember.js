@@ -205,10 +205,21 @@ class RouterService extends Service {
   }
 
   #resolveRef<T>(routeNameOrRef: T): Exclude<T, AnyRouteRef> | string {
+    let owner = getOwner(this) as EngineInstance | undefined;
     if (isRouteRef(routeNameOrRef)) {
-      let owner = getOwner(this);
       assert('RouterService is unexpectedly missing an owner', owner);
       return this._router._resolveRouteRef(routeNameOrRef, owner);
+    }
+    // Whose route a name means here is for RFC 819 to say.
+    if (
+      typeof routeNameOrRef === 'string' &&
+      !resemblesURL(routeNameOrRef) &&
+      owner !== undefined &&
+      getEngineParent(owner) !== undefined
+    ) {
+      throw new Error(
+        `The router service of an engine takes route references, not names. Got '${routeNameOrRef}'.`
+      );
     }
     return routeNameOrRef as Exclude<T, AnyRouteRef>;
   }
@@ -277,7 +288,7 @@ class RouterService extends Service {
   transitionTo(): Transition;
   transitionTo<First>(first: First, ...rest: ArgsAfter<First>): Transition;
   transitionTo(...args: any[]): Transition {
-    if (isRouteRef(args[0])) {
+    if (args.length > 0) {
       args[0] = this.#resolveRef(args[0]);
     }
     if (resemblesURL(args[0])) {
@@ -472,7 +483,7 @@ class RouterService extends Service {
   isActive(): boolean;
   isActive<First>(first: First, ...rest: ArgsAfter<First>): boolean;
   isActive(...args: any[]): boolean {
-    if (isRouteRef(args[0])) {
+    if (args.length > 0) {
       args[0] = this.#resolveRef(args[0]);
     }
     let { routeName, models, queryParams } = extractRouteArgs(args);
@@ -753,7 +764,7 @@ class RouterService extends Service {
     }
 
     assert(`The route "${pivotRouteName}" was not found`, this._router.hasRoute(pivotRouteName));
-    assert(`The route "${pivotRouteName}" is currently not active`, this.isActive(pivotRouteName));
+    assert(`The route "${pivotRouteName}" is currently not active`, this.isActive(pivotRoute));
 
     return this._router._routerMicrolib.refresh(pivotRouteName);
   }
