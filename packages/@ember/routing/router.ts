@@ -14,6 +14,8 @@ import { hasClassicInterop } from '@ember/-internals/routing/route-managers/api'
 import { default as BucketCache } from './lib/cache';
 import { default as DSL, type DSLCallback } from './lib/dsl';
 import RouterState from './lib/router_state';
+import { RefScope } from './lib/ref-scope';
+import type { AnyRouteRef } from './refs';
 import type { EngineInfo, EngineRouteInfo } from './lib/engines';
 import {
   calculateCacheKey,
@@ -54,6 +56,7 @@ import type {
 } from 'router_js';
 import Router, { logAbort, STATE_SYMBOL } from 'router_js';
 import EngineInstance from '@ember/engine/instance';
+import { getEngineParent } from '@ember/engine/parent';
 import type { QueryParams } from 'route-recognizer';
 import type { AnyFn, MethodNamesOf, OmitFirst } from '@ember/-internals/utility-types';
 import type ApplicationInstance from '@ember/application/instance';
@@ -209,6 +212,9 @@ class EmberRouter extends EmberObject {
   _engineInstances: Record<string, Record<string, EngineInstance>> = Object.create(null);
   _engineInfoByRoute = Object.create(null);
   _routerService: RouterService;
+  // The router services of engine instances that listen to route events.
+  _engineRouterServices = new Set<RouterService>();
+  _refScopes!: RefScope;
 
   // Per-owner caches for the manager-driven route lookup path. Route
   // management ({manager, bucket} pairs) is keyed by owner first so that
@@ -559,6 +565,9 @@ class EmberRouter extends EmberObject {
           freezeRouteInfo(transition);
         }
         router._routerService.trigger('routeWillChange', transition);
+        for (let service of router._engineRouterServices) {
+          service.trigger('routeWillChange', transition);
+        }
 
         // in case of intermediate transition we update the current route
         // to make router.currentRoute.name consistent with router.currentRouteName
@@ -577,6 +586,9 @@ class EmberRouter extends EmberObject {
             freezeRouteInfo(transition);
           }
           router._routerService.trigger('routeDidChange', transition);
+          for (let service of router._engineRouterServices) {
+            service.trigger('routeDidChange', transition);
+          }
         });
       }
 
@@ -658,6 +670,29 @@ class EmberRouter extends EmberObject {
     }
 
     routerMicrolib.map(dsl.generate());
+
+    this._refScopes.validate((name) =>
+      routerMicrolib.recognizer.handlersFor(name).flatMap((handler: any) => handler.names)
+    );
+  }
+
+  /** The full name of the route that `ref` stands for in code owned by `owner`. */
+  _resolveRouteRef(ref: AnyRouteRef, owner: Owner): string {
+    this.setupRouter();
+
+    let mountPoint: string | null = null;
+    if (owner instanceof EngineInstance && getEngineParent(owner) !== undefined) {
+      if (owner.mountPoint === undefined) {
+        throw new Error(
+          `${ref} was used in an engine without routes, which has no mount to resolve it from.`
+        );
+      }
+      mountPoint = owner.mountPoint;
+    }
+
+    let scope = findScope(this._refScopes, mountPoint);
+    assert(`BUG: no route map for the mount '${mountPoint}'`, scope);
+    return scope.resolve(ref);
   }
 
   _buildDSL(): DSL {
@@ -667,6 +702,7 @@ class EmberRouter extends EmberObject {
     assert('Router is unexpectedly missing an owner', owner);
     let options = {
       enableLoadingSubstates,
+      refScope: (this._refScopes = new RefScope(null, null)),
       resolveRouteMap(name: string) {
         return owner.factoryFor(`route-map:${name}`)!;
       },
@@ -1820,5 +1856,18 @@ EmberRouter.reopen({
   rootURL: '/',
   location: 'hash',
 });
+
+function findScope(scope: RefScope, mountPoint: string | null): RefScope | undefined {
+  if (scope.mountPoint === mountPoint) {
+    return scope;
+  }
+  for (let child of scope.children) {
+    let found = findScope(child, mountPoint);
+    if (found !== undefined) {
+      return found;
+    }
+  }
+  return undefined;
+}
 
 export default EmberRouter;

@@ -3,6 +3,9 @@ import { assert } from '@ember/debug';
 import type { Nullable } from '@ember/-internals/utility-types';
 import type { MatchCallback } from 'route-recognizer';
 import type { EngineInfo, EngineRouteInfo } from './engines';
+import { isRouteRef, RouteRef, segmentsOf } from '../refs';
+import type { ExternalRouteRef, RouteRefBindings } from '../refs';
+import { RefScope } from './ref-scope';
 
 let uuid = 0;
 
@@ -16,9 +19,15 @@ export interface RouteOptions {
 
 export interface MountOptions {
   path?: string;
-  as?: string;
+  as?: string | RouteRef<any>;
   resetNamespace?: boolean;
+  routes?: (this: DSL) => void;
+  // Set by the overload below, so that an engine's external routes can't go unbound.
+  externalRoutes?: Record<string, never>;
 }
+
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type
+type BindOption<E> = keyof E extends never ? { bind?: {} } : { bind: RouteRefBindings<E> };
 
 export interface DSLCallback {
   (this: DSL): void;
@@ -29,9 +38,15 @@ export interface DSL {
   route(name: string, callback: DSLCallback): void;
   route(name: string, options: RouteOptions): void;
   route(name: string, options: RouteOptions, callback: DSLCallback): void;
+  route(ref: RouteRef<any>, callback?: DSLCallback): void;
+  route(ref: RouteRef<any>, options: Omit<RouteOptions, 'path'>, callback?: DSLCallback): void;
 
   mount(name: string): void;
   mount(name: string, options: MountOptions): void;
+  mount<E extends Record<string, ExternalRouteRef<any>>>(
+    name: string,
+    options: Omit<MountOptions, 'externalRoutes'> & { externalRoutes: E } & BindOption<E>
+  ): void;
 }
 
 function isCallback(value?: RouteOptions | DSLCallback): value is DSLCallback {
@@ -46,6 +61,7 @@ export interface DSLImplOptions {
   engineInfo?: EngineInfo;
   addRouteForEngine(name: string, routeOptions: EngineRouteInfo): void;
   resolveRouteMap(name: string): InternalFactory<any, any>;
+  refScope: RefScope;
 }
 
 export default class DSLImpl implements DSL {
@@ -55,9 +71,12 @@ export default class DSLImpl implements DSL {
   enableLoadingSubstates: boolean;
   explicitIndex = false;
   options: DSLImplOptions;
+  // The dynamic segments above this point, counted from the start of this route map.
+  segments: string[];
 
-  constructor(name: string | null = null, options: DSLImplOptions) {
+  constructor(name: string | null = null, options: DSLImplOptions, segments: string[] = []) {
     this.parent = name;
+    this.segments = segments;
     this.enableLoadingSubstates = Boolean(options && options.enableLoadingSubstates);
     this.matches = [];
     this.options = options;
@@ -67,9 +86,22 @@ export default class DSLImpl implements DSL {
   route(name: string, callback: DSLCallback): void;
   route(name: string, options: RouteOptions): void;
   route(name: string, options: RouteOptions, callback: DSLCallback): void;
-  route(name: string, _options?: RouteOptions | DSLCallback, _callback?: DSLCallback): void {
+  route(ref: RouteRef<any>, callback?: DSLCallback): void;
+  route(ref: RouteRef<any>, options: Omit<RouteOptions, 'path'>, callback?: DSLCallback): void;
+  route(
+    nameOrRef: string | RouteRef<any>,
+    _options?: RouteOptions | DSLCallback,
+    _callback?: DSLCallback
+  ): void {
     let options: RouteOptions;
     let callback: Nullable<DSLCallback> = null;
+
+    assert(
+      `${String(nameOrRef)} can only be bound where an engine is mounted, not used in a route map.`,
+      !isRouteRef(nameOrRef) || nameOrRef instanceof RouteRef
+    );
+    let ref = nameOrRef instanceof RouteRef ? nameOrRef : undefined;
+    let name = ref ? ref.name : (nameOrRef as string);
 
     let dummyErrorRoute = `/_unused_dummy_error_path_route_${name}/:error`;
     if (isCallback(_options)) {
@@ -82,7 +114,16 @@ export default class DSLImpl implements DSL {
       options = _options;
       callback = _callback;
     } else {
-      options = _options || {};
+      options = (_options as RouteOptions | undefined) || {};
+    }
+
+    let path = ref ? ref.options.path : options.path;
+    let segments = [...this.segments, ...segmentsOf(path)];
+
+    if (ref) {
+      this.#assertMatches(ref, options, segments);
+      options = { path, resetNamespace: ref.options.resetNamespace, ...options };
+      this.options.refScope.addRoute(ref, getFullName(this, name, options.resetNamespace));
     }
 
     assert(
@@ -113,7 +154,7 @@ export default class DSLImpl implements DSL {
 
     if (callback) {
       let fullName = getFullName(this, name, options.resetNamespace);
-      let dsl = new DSLImpl(fullName, this.options);
+      let dsl = new DSLImpl(fullName, this.options, segments);
 
       createRoute(dsl, 'loading');
       createRoute(dsl, 'error', { path: dummyErrorRoute });
@@ -124,6 +165,18 @@ export default class DSLImpl implements DSL {
     } else {
       createRoute(this, name, options);
     }
+  }
+
+  #assertMatches(ref: RouteRef, options: object, segments: string[]): void {
+    assert(
+      `${ref} already has its path. Remove \`path\` from the route map.`,
+      !('path' in options)
+    );
+    assert(
+      `${ref} has the dynamic segments [${ref.segments}], but the route map gives it [${segments}]. ` +
+        `Set its \`parent\` to the route it's nested in.`,
+      String(ref.segments) === String(segments)
+    );
   }
 
   push(
@@ -174,12 +227,28 @@ export default class DSLImpl implements DSL {
     };
   }
 
-  mount(_name: string, options: MountOptions = {}): void {
-    let engineRouteMap = this.options.resolveRouteMap(_name);
+  mount(
+    _name: string,
+    options: Omit<MountOptions, 'externalRoutes'> & {
+      externalRoutes?: Record<string, ExternalRouteRef<any>>;
+      // eslint-disable-next-line @typescript-eslint/no-empty-object-type
+      bind?: {};
+    } = {}
+  ): void {
+    let engineRouteMap: DSLCallback | undefined =
+      options.routes ?? this.options.resolveRouteMap(_name)?.class;
     let name = _name;
 
-    if (options.as) {
-      name = options.as;
+    let ref = options.as instanceof RouteRef ? options.as : undefined;
+    let path = options.path;
+
+    if (ref) {
+      name = ref.name;
+      path = ref.options.path;
+      this.#assertMatches(ref, options, [...this.segments, ...segmentsOf(path)]);
+      options = { resetNamespace: ref.options.resetNamespace, ...options };
+    } else if (options.as) {
+      name = options.as as string;
     }
 
     let fullName = getFullName(this, name, options.resetNamespace);
@@ -192,7 +261,12 @@ export default class DSLImpl implements DSL {
       parent: this.options.engineInfo,
     };
 
-    let path = options.path;
+    let refScope = new RefScope(fullName, this.options.refScope);
+    refScope.bind(options.externalRoutes ?? {}, options.bind ?? {});
+    if (ref) {
+      this.options.refScope.addRoute(ref, fullName);
+      this.options.refScope.mounts.set(ref, refScope);
+    }
 
     if (typeof path !== 'string') {
       path = `/${name}`;
@@ -208,13 +282,13 @@ export default class DSLImpl implements DSL {
         this.options.engineInfo = engineInfo;
       }
 
-      let optionsForChild = Object.assign({ engineInfo }, this.options);
+      let optionsForChild = Object.assign({ engineInfo }, this.options, { refScope });
       let childDSL = new DSLImpl(fullName, optionsForChild);
 
       createRoute(childDSL, 'loading');
       createRoute(childDSL, 'error', { path: dummyErrorRoute });
 
-      engineRouteMap.class.call(childDSL);
+      engineRouteMap.call(childDSL);
 
       callback = childDSL.generate();
 

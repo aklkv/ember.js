@@ -10,6 +10,8 @@ import type { ModelFor } from '@ember/routing/route';
 import EmberRouter from '@ember/routing/router';
 import type RouterState from './router_state';
 import { ROUTER } from '@ember/routing/router-service';
+import type Owner from '@ember/owner';
+import type { AnyRouteRef } from '../refs';
 
 /**
   The Routing service is used by LinkTo, and provides facilities for
@@ -59,6 +61,10 @@ export default class RoutingService<R extends Route> extends Service {
 
   hasRoute(routeName: string) {
     return this.router.hasRoute(routeName);
+  }
+
+  resolveRouteRef(ref: AnyRouteRef, owner: Owner): string {
+    return this.router._resolveRouteRef(ref, owner);
   }
 
   transitionTo(

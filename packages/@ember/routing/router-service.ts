@@ -12,8 +12,12 @@ import type { ModelFor } from '@ember/routing/route';
 import type Route from '@ember/routing/route';
 import EmberRouter from '@ember/routing/router';
 import type { RouteInfo, RouteInfoWithAttributes } from './lib/route-info';
-import type { RouteArgs, RouteOptions } from './lib/utils';
+import type { RouteOptions } from './lib/utils';
+import type { AnyRouteRef, RouteRefModels } from './refs';
 import { extractRouteArgs, resemblesURL, shallowEqual } from './lib/utils';
+import { isRouteRef } from './refs';
+import { getEngineParent } from '@ember/engine/parent';
+import type EngineInstance from '@ember/engine/instance';
 import {
   addListener,
   hasListeners,
@@ -32,6 +36,14 @@ function cleanURL(url: string, rootURL: string) {
 }
 
 type EventName = 'routeWillChange' | 'routeDidChange';
+
+type RouteRefArgs<S extends readonly string[]> =
+  | RouteRefModels<S>
+  | [...models: RouteRefModels<S>, options: RouteOptions];
+
+// `RouteArgs` takes any list of models, so it would also take a reference with
+// too many of them. The first argument decides what can follow.
+type ArgsAfter<First> = First extends AnyRouteRef<infer S> ? RouteRefArgs<S> : unknown[];
 
 /**
   A `@computed` property can depend on these getters only through
@@ -98,6 +110,7 @@ class RouterService extends Service {
     target: object | ((...args: any[]) => void) | string,
     method?: string | ((...args: any[]) => void)
   ) {
+    this.#listenInEngine();
     // SAFETY: The types are not actually correct, but it's not worth the effort to fix them, since we'll be deprecating this API soon.
     addListener(this, name, target as object | Function, method as any);
     return this;
@@ -124,6 +137,7 @@ class RouterService extends Service {
     target: object | string | ((...args: any[]) => void),
     method?: string | Function
   ) {
+    this.#listenInEngine();
     // SAFETY: The types are not actually correct, but it's not worth the effort to fix them, since we'll be deprecating this API soon.
     addListener(this, name, target as object | Function, method as any, true);
     return this;
@@ -175,6 +189,28 @@ class RouterService extends Service {
    */
   has(name: string) {
     return hasListeners(this, name);
+  }
+
+  // The router triggers route events on the application's service itself. It
+  // doesn't know an engine's until the engine listens.
+  #listenInEngine(): void {
+    if (getEngineParent(getOwner(this) as EngineInstance) !== undefined) {
+      this._router._engineRouterServices.add(this);
+    }
+  }
+
+  willDestroy() {
+    super.willDestroy();
+    this[ROUTER]?._engineRouterServices.delete(this);
+  }
+
+  #resolveRef<T>(routeNameOrRef: T): Exclude<T, AnyRouteRef> | string {
+    if (isRouteRef(routeNameOrRef)) {
+      let owner = getOwner(this);
+      assert('RouterService is unexpectedly missing an owner', owner);
+      return this._router._resolveRouteRef(routeNameOrRef, owner);
+    }
+    return routeNameOrRef as Exclude<T, AnyRouteRef>;
   }
 
   get _router(): EmberRouter {
@@ -238,7 +274,12 @@ class RouterService extends Service {
        attempted transition
      @public
    */
-  transitionTo(...args: RouteArgs): Transition {
+  transitionTo(): Transition;
+  transitionTo<First>(first: First, ...rest: ArgsAfter<First>): Transition;
+  transitionTo(...args: any[]): Transition {
+    if (isRouteRef(args[0])) {
+      args[0] = this.#resolveRef(args[0]);
+    }
     if (resemblesURL(args[0])) {
       // NOTE: this `args[0] as string` cast is safe and TS correctly infers it
       // in 3.6+, so it can be removed when TS is upgraded.
@@ -289,8 +330,10 @@ class RouterService extends Service {
        attempted transition
      @public
    */
-  replaceWith(...args: RouteArgs): Transition {
-    return this.transitionTo(...args).method('replace');
+  replaceWith(): Transition;
+  replaceWith<First>(first: First, ...rest: ArgsAfter<First>): Transition;
+  replaceWith(...args: any[]): Transition {
+    return (this as any).transitionTo(...args).method('replace');
   }
 
   /**
@@ -369,12 +412,14 @@ class RouterService extends Service {
      @return {String} the string representing the generated URL
      @public
    */
+  urlFor<S extends readonly string[]>(ref: AnyRouteRef<S>, ...args: RouteRefArgs<S>): string;
   urlFor<R extends Route>(
     routeName: string,
     ...args: ModelFor<R>[] | [...ModelFor<R>[], RouteOptions]
-  ) {
+  ): string;
+  urlFor(routeName: string | AnyRouteRef, ...args: any[]) {
     this._router.setupRouter();
-    return this._router.generate(routeName, ...args);
+    return this._router.generate(this.#resolveRef(routeName), ...args);
   }
 
   /**
@@ -424,7 +469,12 @@ class RouterService extends Service {
      @return {boolean} true if the provided routeName/models/queryParams are active
      @public
    */
-  isActive(...args: RouteArgs) {
+  isActive(): boolean;
+  isActive<First>(first: First, ...rest: ArgsAfter<First>): boolean;
+  isActive(...args: any[]): boolean {
+    if (isRouteRef(args[0])) {
+      args[0] = this.#resolveRef(args[0]);
+    }
     let { routeName, models, queryParams } = extractRouteArgs(args);
     this._router.setupRouter();
     let routerMicrolib = this._router._routerMicrolib;
@@ -696,7 +746,8 @@ class RouterService extends Service {
    * @return Transition
    * @public
    */
-  refresh(pivotRouteName?: string): Transition {
+  refresh(pivotRoute?: string | AnyRouteRef): Transition {
+    let pivotRouteName = this.#resolveRef(pivotRoute);
     if (!pivotRouteName) {
       return this._router._routerMicrolib.refresh();
     }

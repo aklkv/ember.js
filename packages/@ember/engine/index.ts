@@ -13,6 +13,7 @@ import { set } from '@ember/-internals/metal/lib/property_set';
 import type { EngineInstanceOptions } from '@ember/engine/instance';
 import EngineInstance from '@ember/engine/instance';
 import { RoutingService } from '@ember/routing/-internals';
+import RouterService from '@ember/routing/router-service';
 import { setupEngineRegistry } from '@ember/-internals/glimmer/lib/setup-registry';
 import type RegistryProxyMixin from '@ember/-internals/runtime/lib/mixins/registry_proxy';
 import InternalRegistryProxyMixin from '@ember/-internals/runtime/lib/mixins/registry_proxy-internal';
@@ -523,6 +524,7 @@ function commonSetupRegistry(registry: Registry) {
 
   // Register the routing service...
   registry.register('service:-routing', RoutingService);
+  registry.register('service:router', RouterService);
 
   // DEBUGGING
   registry.register('resolver-for-debugging:main', registry.resolver!, {
