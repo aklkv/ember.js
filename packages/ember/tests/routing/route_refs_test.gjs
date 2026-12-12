@@ -3,6 +3,8 @@ import { setupApplicationTest, setupRenderingTest } from 'ember-qunit';
 import { click, find, render, visit } from '@ember/test-helpers';
 
 import Component from '@glimmer/component';
+import { tracked } from '@glimmer/tracking';
+import Controller from '@ember/controller';
 import Engine, { getEngineParent } from '@ember/engine';
 import Router from '@ember/routing/router';
 import { externalRouteRef, mountRef, routeIn, routeRef } from '@ember/routing/refs';
@@ -270,6 +272,73 @@ module('Route references', function (hooks) {
       '/orgs/o1',
       'a shared component takes the reference from whoever renders it'
     );
+  });
+
+  test("query params on an engine's controller work through references", async function (assert) {
+    class IndexController extends Controller {
+      queryParams = ['sort'];
+      @tracked sort = 'new';
+    }
+    this.owner.register(
+      'engine:blog',
+      class extends Engine {
+        modules = {
+          './controllers/index.js': IndexController,
+          './templates/application.js': class extends Owned {
+            <template>
+              <LinkTo id='old' @route={{blogIndex}} @query={{hash sort='old'}}>old</LinkTo>
+              <LinkTo id='default' @route={{blogIndex}} @query={{hash sort='new'}}>new</LinkTo>
+              <LinkTo id='sticky' @route={{blogIndex}}>blog</LinkTo>
+              {{outlet}}
+            </template>
+          },
+          './templates/index.js': <template>
+            <p id='sort'>{{@controller.sort}}</p>
+          </template>,
+        };
+      }
+    );
+    this.owner.register(
+      'template:application',
+      <template>
+        <LinkTo
+          id='into'
+          @route={{routeIn mainBlog blogIndex}}
+          @query={{hash sort='top'}}
+        >in</LinkTo>
+        {{outlet}}
+      </template>
+    );
+    map(this.owner, mountTwice);
+    let host = this.owner.lookup('service:router');
+
+    await visit('/');
+    assert.strictEqual(hrefOf('#into'), '/blog?sort=top');
+
+    await visit('/blog');
+    assert.dom('#sort').hasText('new');
+    assert.strictEqual(hrefOf('#old'), '/blog?sort=old');
+    assert.strictEqual(hrefOf('#default'), '/blog', 'a default value is left out');
+
+    await click('#old');
+    assert.strictEqual(host.currentURL, '/blog?sort=old');
+    assert.dom('#sort').hasText('old');
+    assert.dom('#old').hasClass('active');
+    assert.dom('#default').doesNotHaveClass('active');
+
+    await visit('/about');
+    await owners.blog.router.transitionTo(blogIndex);
+    assert.strictEqual(host.currentURL, '/blog?sort=old', 'the value is sticky');
+
+    await visit('/orgs/o1/news');
+    assert.dom('#sort').hasText('new', 'the other mount has its own value');
+    assert.strictEqual(hrefOf('#sticky'), '/orgs/o1/news');
+
+    let { router } = owners['org.team-blog'];
+    await router.transitionTo(blogIndex, { queryParams: { sort: 'old' } });
+    assert.strictEqual(host.currentURL, '/orgs/o1/news?sort=old');
+    assert.true(router.isActive(blogIndex, { queryParams: { sort: 'old' } }));
+    assert.false(router.isActive(blogIndex, { queryParams: { sort: 'new' } }));
   });
 
   test('a sibling engine can be the target of a binding', async function (assert) {
