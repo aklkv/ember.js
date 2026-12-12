@@ -14,7 +14,10 @@ import { hasClassicInterop } from '@ember/-internals/routing/route-managers/api'
 import { default as BucketCache } from './lib/cache';
 import { default as DSL, type DSLCallback } from './lib/dsl';
 import RouterState from './lib/router_state';
+import { RefScope } from './lib/ref-scope';
+import { isRouteMap } from './map';
 import type { EngineInfo, EngineRouteInfo } from './lib/engines';
+import type { RouteMap, RouteRef } from './map';
 import {
   calculateCacheKey,
   extractRouteArgs,
@@ -54,6 +57,7 @@ import type {
 } from 'router_js';
 import Router, { logAbort, STATE_SYMBOL } from 'router_js';
 import EngineInstance from '@ember/engine/instance';
+import { getEngineParent } from '@ember/engine/parent';
 import type { QueryParams } from 'route-recognizer';
 import type { AnyFn, MethodNamesOf, OmitFirst } from '@ember/-internals/utility-types';
 import type ApplicationInstance from '@ember/application/instance';
@@ -209,6 +213,9 @@ class EmberRouter extends EmberObject {
   _engineInstances: Record<string, Record<string, EngineInstance>> = Object.create(null);
   _engineInfoByRoute = Object.create(null);
   _routerService: RouterService;
+  // The router services of engine instances that listen to route events.
+  _engineRouterServices = new Set<RouterService>();
+  _refScopes!: RefScope;
 
   // Per-owner caches for the manager-driven route lookup path. Route
   // management ({manager, bucket} pairs) is keyed by owner first so that
@@ -307,14 +314,20 @@ class EmberRouter extends EmberObject {
     @param callback
     @public
   */
-  static map(callback: DSLCallback) {
+  static map(callback: DSLCallback | RouteMap) {
     if (!this.dslCallbacks) {
       this.dslCallbacks = [];
       // FIXME: Can we remove this?
       this.reopenClass({ dslCallbacks: this.dslCallbacks });
     }
 
-    this.dslCallbacks.push(callback);
+    this.dslCallbacks.push(
+      isRouteMap(callback)
+        ? function () {
+            (this as DSL).draw(callback);
+          }
+        : callback
+    );
 
     return this;
   }
@@ -559,6 +572,9 @@ class EmberRouter extends EmberObject {
           freezeRouteInfo(transition);
         }
         router._routerService.trigger('routeWillChange', transition);
+        for (let service of router._engineRouterServices) {
+          service.trigger('routeWillChange', transition);
+        }
 
         // in case of intermediate transition we update the current route
         // to make router.currentRoute.name consistent with router.currentRouteName
@@ -577,6 +593,9 @@ class EmberRouter extends EmberObject {
             freezeRouteInfo(transition);
           }
           router._routerService.trigger('routeDidChange', transition);
+          for (let service of router._engineRouterServices) {
+            service.trigger('routeDidChange', transition);
+          }
         });
       }
 
@@ -658,6 +677,33 @@ class EmberRouter extends EmberObject {
     }
 
     routerMicrolib.map(dsl.generate());
+
+    this._refScopes.validate((name) =>
+      routerMicrolib.recognizer.hasRoute(name)
+        ? routerMicrolib.recognizer.handlersFor(name)
+        : undefined
+    );
+  }
+
+  /** The full name of the route that `ref` stands for in code owned by `owner`. */
+  _resolveRouteRef(ref: RouteRef, owner: Owner): string {
+    this.setupRouter();
+    return this._refScopeFor(owner).resolve(ref);
+  }
+
+  /** What references and route names mean in code owned by `owner`. */
+  _refScopeFor(owner: Owner): RefScope {
+    this.setupRouter();
+
+    if (!(owner instanceof EngineInstance) || getEngineParent(owner) === undefined) {
+      return this._refScopes;
+    }
+    if (owner.mountPoint === undefined) {
+      throw new Error(`An engine without routes has no mount to resolve a route from.`);
+    }
+    let scope = findScope(this._refScopes, owner.mountPoint);
+    assert(`BUG: no route map for the mount '${owner.mountPoint}'`, scope);
+    return scope;
   }
 
   _buildDSL(): DSL {
@@ -667,6 +713,7 @@ class EmberRouter extends EmberObject {
     assert('Router is unexpectedly missing an owner', owner);
     let options = {
       enableLoadingSubstates,
+      refScope: (this._refScopes = new RefScope(null, null)),
       resolveRouteMap(name: string) {
         return owner.factoryFor(`route-map:${name}`)!;
       },
@@ -1820,5 +1867,18 @@ EmberRouter.reopen({
   rootURL: '/',
   location: 'hash',
 });
+
+function findScope(scope: RefScope, mountPoint: string | null): RefScope | undefined {
+  if (scope.mountPoint === mountPoint) {
+    return scope;
+  }
+  for (let child of scope.children) {
+    let found = findScope(child, mountPoint);
+    if (found !== undefined) {
+      return found;
+    }
+  }
+  return undefined;
+}
 
 export default EmberRouter;

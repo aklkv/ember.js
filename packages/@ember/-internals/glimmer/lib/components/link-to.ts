@@ -7,6 +7,7 @@ import { getEngineParent } from '@ember/engine/parent';
 import type EngineInstance from '@ember/engine/instance';
 import { flaggedInstrument } from '@ember/instrumentation';
 import { action } from '@ember/object';
+import { isRouteRef } from '@ember/routing/map';
 import { service } from '@ember/service';
 import { DEBUG } from '@glimmer/env';
 import type { Maybe } from '@glimmer/interfaces';
@@ -14,6 +15,7 @@ import type { Nullable } from '@ember/-internals/utility-types';
 import { consumeTag, createCache, getValue, untrack } from '@glimmer/validator/lib/tracking';
 import { tagFor } from '@glimmer/validator/lib/meta';
 import type { Transition } from 'router_js';
+import type { RouteRef } from '@ember/routing/map';
 import LinkToTemplate from '../templates/link-to';
 import InternalComponent, { type OpaqueInternalComponentConstructor, opaquify } from './internal';
 import { type Opaque } from '@ember/-internals/utility-types';
@@ -409,11 +411,11 @@ class _LinkTo extends InternalComponent {
       let route = this.named('route');
 
       assert(
-        'The `@route` argument to the <LinkTo> component must be a string',
-        isMissing(route) || typeof route === 'string'
+        'The `@route` argument to the <LinkTo> component must be a string or a route reference',
+        isMissing(route) || typeof route === 'string' || isRouteRef(route)
       );
 
-      return route && this.namespaceRoute(route);
+      return route && this.fullRouteName(route);
     } else {
       return this.currentRoute;
     }
@@ -522,6 +524,24 @@ class _LinkTo extends InternalComponent {
     }
   }
 
+  private fullRouteName(route: string | RouteRef): string {
+    if (!isRouteRef(route)) {
+      return this.namespaceRoute(route);
+    }
+    let { routing } = this;
+    let { router } = routing;
+    try {
+      return routing.resolveRouteRef(route, this.owner);
+    } catch (error) {
+      // Nothing has been visited, as in a rendering test. A link to an unknown
+      // name renders without an `href` then, so a reference does too.
+      if (router._initialTransitionStarted) {
+        throw error;
+      }
+      return String(route);
+    }
+  }
+
   private namespaceRoute(route: string): string {
     let { engineMountPoint } = this;
 
@@ -547,14 +567,22 @@ class _LinkTo extends InternalComponent {
 
     if (typeof currentWhen === 'boolean') {
       return currentWhen;
-    } else if (typeof currentWhen === 'string') {
+    } else if (
+      typeof currentWhen === 'string' ||
+      isRouteRef(currentWhen) ||
+      Array.isArray(currentWhen)
+    ) {
       let { routing } = this;
+      let routes: Array<string | RouteRef> =
+        typeof currentWhen === 'string'
+          ? currentWhen.split(' ')
+          : isRouteRef(currentWhen)
+            ? [currentWhen]
+            : currentWhen;
 
-      return currentWhen
-        .split(' ')
-        .some((route) =>
-          routing.isActiveForRoute([], undefined, this.namespaceRoute(route), state)
-        );
+      return routes.some((route) =>
+        routing.isActiveForRoute([], undefined, this.fullRouteName(route), state)
+      );
     } else {
       let { route, models, query, routing } = this;
 

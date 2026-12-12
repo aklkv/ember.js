@@ -26,7 +26,6 @@ import type Container from '@ember/-internals/container/lib/container';
 import type Registry from '@ember/-internals/container/lib/registry';
 import { privatize as P } from '@ember/-internals/container/lib/registry';
 import { setupApplicationRegistry } from '@ember/-internals/glimmer/lib/setup-registry';
-import RouterService from '@ember/routing/router-service';
 import type { EngineInstanceOptions } from '@ember/engine/instance';
 import type { SimpleDocument, SimpleElement } from '@simple-dom/interface';
 
@@ -1129,8 +1128,6 @@ function commonSetupRegistry(registry: Registry) {
       return new BucketCache();
     },
   });
-
-  registry.register('service:router', RouterService);
 }
 
 export { Application as default };

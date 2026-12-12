@@ -12,8 +12,13 @@ import type { ModelFor } from '@ember/routing/route';
 import type Route from '@ember/routing/route';
 import EmberRouter from '@ember/routing/router';
 import type { RouteInfo, RouteInfoWithAttributes } from './lib/route-info';
-import type { RouteArgs, RouteOptions } from './lib/utils';
+import type { RouteOptions } from './lib/utils';
+import type { ExternalDef, MountDef, RouteDef, RouteMap, RouteModels, RouteRef } from './map';
 import { extractRouteArgs, resemblesURL, shallowEqual } from './lib/utils';
+import { isRouteRef } from './map';
+import { qualify, unqualify } from './lib/ref-scope';
+import { getEngineParent } from '@ember/engine/parent';
+import type EngineInstance from '@ember/engine/instance';
 import {
   addListener,
   hasListeners,
@@ -32,6 +37,19 @@ function cleanURL(url: string, rootURL: string) {
 }
 
 type EventName = 'routeWillChange' | 'routeDidChange';
+
+type RouteRefArgs<S extends readonly string[]> =
+  | RouteModels<S>
+  | [...models: RouteModels<S>, options: RouteOptions];
+
+// `RouteArgs` takes anything, so it would also take a reference with too many
+// models. The first argument decides what can follow. What isn't a reference is
+// as it was, except for parts of a route map that can't be meant.
+type ArgsAfter<First> = First extends RouteRef<infer S> ? RouteRefArgs<S> : unknown[];
+// `...args` of an array. Nothing is known about its items, so there is nothing to check.
+type Spread<Args extends unknown[]> = number extends Args['length'] ? Args : never;
+type Target<First> = First &
+  (First extends RouteMap | RouteDef | MountDef | ExternalDef ? never : unknown);
 
 /**
   A `@computed` property can depend on these getters only through
@@ -98,6 +116,7 @@ class RouterService extends Service {
     target: object | ((...args: any[]) => void) | string,
     method?: string | ((...args: any[]) => void)
   ) {
+    this.#listenInEngine();
     // SAFETY: The types are not actually correct, but it's not worth the effort to fix them, since we'll be deprecating this API soon.
     addListener(this, name, target as object | Function, method as any);
     return this;
@@ -124,6 +143,7 @@ class RouterService extends Service {
     target: object | string | ((...args: any[]) => void),
     method?: string | Function
   ) {
+    this.#listenInEngine();
     // SAFETY: The types are not actually correct, but it's not worth the effort to fix them, since we'll be deprecating this API soon.
     addListener(this, name, target as object | Function, method as any, true);
     return this;
@@ -177,6 +197,52 @@ class RouterService extends Service {
     return hasListeners(this, name);
   }
 
+  // The router triggers route events on the application's service itself. It
+  // doesn't know an engine's until the engine listens.
+  #listenInEngine(): void {
+    if (this.#engine !== undefined) {
+      this._router._engineRouterServices.add(this);
+    }
+  }
+
+  // The engine that this service belongs to. The application isn't one.
+  get #engine(): EngineInstance | undefined {
+    let owner = getOwner(this) as EngineInstance | undefined;
+    return owner !== undefined && getEngineParent(owner) !== undefined ? owner : undefined;
+  }
+
+  // The full name of the engine's mount, when this is the service of an engine.
+  get #mountPoint(): string | undefined {
+    let engine = this.#engine;
+    if (engine !== undefined && engine.mountPoint === undefined) {
+      throw new Error(
+        'This engine has no routes, so its router service has none to find by name or to refresh.'
+      );
+    }
+    return engine?.mountPoint;
+  }
+
+  /** The full name of a route. In an engine, names are those of its own route map. */
+  #fullRouteName(route: string | RouteRef): string {
+    if (isRouteRef(route)) {
+      let owner = getOwner(this);
+      assert('RouterService is unexpectedly missing an owner', owner);
+      return this._router._resolveRouteRef(route, owner);
+    }
+    let mountPoint = this.#mountPoint;
+    if (mountPoint === undefined) {
+      return route;
+    }
+    return qualify(mountPoint, route);
+  }
+
+  // For arguments that can start with a URL, or only have query params.
+  #resolveFirst(args: any[]): any[] {
+    let [first, ...rest] = args;
+    let isRoute = isRouteRef(first) || (typeof first === 'string' && !resemblesURL(first));
+    return isRoute ? [this.#fullRouteName(first), ...rest] : args;
+  }
+
   get _router(): EmberRouter {
     let router = this[ROUTER];
     if (router !== undefined) {
@@ -191,6 +257,11 @@ class RouterService extends Service {
       _router instanceof EmberRouter
     );
     return (this[ROUTER] = _router);
+  }
+
+  willDestroy() {
+    super.willDestroy();
+    this[ROUTER]?._engineRouterServices.delete(this);
   }
 
   /**
@@ -228,7 +299,7 @@ class RouterService extends Service {
      ```
 
      @method transitionTo
-     @param {String} [routeNameOrUrl] the name of the route or a URL
+     @param {String|RouteRef} [routeNameOrUrl] the route, by name or reference, or a URL
      @param {...Object} [models] the model(s) or identifier(s) to be used while
        transitioning to the route.
      @param {Object} [options] optional hash with a queryParams property
@@ -238,7 +309,11 @@ class RouterService extends Service {
        attempted transition
      @public
    */
-  transitionTo(...args: RouteArgs): Transition {
+  transitionTo(): Transition;
+  transitionTo<Args extends unknown[]>(...args: Spread<Args>): Transition;
+  transitionTo<First>(first: Target<First>, ...rest: ArgsAfter<First>): Transition;
+  transitionTo(...args: any[]): Transition {
+    args = this.#resolveFirst(args);
     if (resemblesURL(args[0])) {
       // NOTE: this `args[0] as string` cast is safe and TS correctly infers it
       // in 3.6+, so it can be removed when TS is upgraded.
@@ -280,7 +355,7 @@ class RouterService extends Service {
      ```
 
      @method replaceWith
-     @param {String} routeNameOrUrl the name of the route or a URL of the desired destination
+     @param {String|RouteRef} routeNameOrUrl the route, by name or reference, or a URL of the desired destination
      @param {...Object} models the model(s) or identifier(s) to be used while
        transitioning to the route i.e. an object of params to pass to the destination route
      @param {Object} [options] optional hash with a queryParams property
@@ -289,7 +364,10 @@ class RouterService extends Service {
        attempted transition
      @public
    */
-  replaceWith(...args: RouteArgs): Transition {
+  replaceWith(): Transition;
+  replaceWith<Args extends unknown[]>(...args: Spread<Args>): Transition;
+  replaceWith<First>(first: Target<First>, ...rest: ArgsAfter<First>): Transition;
+  replaceWith(...args: any[]): Transition {
     return this.transitionTo(...args).method('replace');
   }
 
@@ -362,19 +440,21 @@ class RouterService extends Service {
     ```
 
      @method urlFor
-     @param {String} routeName the name of the route
+     @param {String|RouteRef} routeName the route, by name or reference
      @param {...Object} models the model(s) for the route.
      @param {Object} [options] optional hash with a queryParams property
        containing a mapping of query parameters
      @return {String} the string representing the generated URL
      @public
    */
+  urlFor<S extends readonly string[]>(ref: RouteRef<S>, ...args: RouteRefArgs<S>): string;
   urlFor<R extends Route>(
     routeName: string,
     ...args: ModelFor<R>[] | [...ModelFor<R>[], RouteOptions]
-  ) {
+  ): string;
+  urlFor(route: string | RouteRef, ...args: any[]) {
     this._router.setupRouter();
-    return this._router.generate(routeName, ...args);
+    return this._router.generate(this.#fullRouteName(route), ...args);
   }
 
   /**
@@ -417,14 +497,18 @@ class RouterService extends Service {
      If `post.id` is equal to 1, then isActive will return true if the current route is /posts/1, and false if the route is anything else.
 
      @method isActive
-     @param {String} routeName the name of the route
+     @param {String|RouteRef} routeName the route, by name or reference
      @param {...Object} models the model(s) or identifier(s) to be used when determining the active route.
      @param {Object} [options] optional hash with a queryParams property
        containing a mapping of query parameters
      @return {boolean} true if the provided routeName/models/queryParams are active
      @public
    */
-  isActive(...args: RouteArgs) {
+  isActive(): boolean;
+  isActive<Args extends unknown[]>(...args: Spread<Args>): boolean;
+  isActive<First>(first: Target<First>, ...rest: ArgsAfter<First>): boolean;
+  isActive(...args: any[]): boolean {
+    args = this.#resolveFirst(args);
     let { routeName, models, queryParams } = extractRouteArgs(args);
     this._router.setupRouter();
     let routerMicrolib = this._router._routerMicrolib;
@@ -691,18 +775,25 @@ class RouterService extends Service {
    * All resetController, beforeModel, model, afterModel, redirect, and setupController
    * hooks will be called again. You will get new data from the model hook.
    *
+   * In an engine, a refresh without a route name starts at the engine's mount.
+   *
    * @method refresh
-   * @param {String} [routeName] the route to refresh (along with all child routes)
+   * @param {String|RouteRef} [routeName] the route to refresh (along with all child routes)
    * @return Transition
    * @public
    */
-  refresh(pivotRouteName?: string): Transition {
+  refresh(pivotRoute?: string | RouteRef): Transition {
+    // Without a pivot, an engine refreshes its own routes and leaves its host's alone.
+    let pivotRouteName = pivotRoute ? this.#fullRouteName(pivotRoute) : this.#mountPoint;
     if (!pivotRouteName) {
       return this._router._routerMicrolib.refresh();
     }
 
     assert(`The route "${pivotRouteName}" was not found`, this._router.hasRoute(pivotRouteName));
-    assert(`The route "${pivotRouteName}" is currently not active`, this.isActive(pivotRouteName));
+    assert(
+      `The route "${pivotRouteName}" is currently not active`,
+      this._router._routerMicrolib.isActive(pivotRouteName)
+    );
 
     return this._router._routerMicrolib.refresh(pivotRouteName);
   }
@@ -730,13 +821,41 @@ class RouterService extends Service {
     * `blog.index` when you visit `/blog`
     * `blog.post` when you visit `/blog/some-post-id`
 
+    In an engine it's the name in the engine's own route map, or `null` when the
+    current route isn't in the engine.
+
     @property currentRouteName
     @type {String | null}
     @public
   */
   @classicDependentKey
   get currentRouteName(): this['_router']['currentRouteName'] {
-    return this._router.currentRouteName;
+    let { currentRouteName } = this._router;
+    let engine = this.#engine;
+    if (engine === undefined || !currentRouteName) {
+      return currentRouteName;
+    }
+    return engine.mountPoint === undefined ? null : unqualify(engine.mountPoint, currentRouteName);
+  }
+
+  /**
+    Whether `routeInfo` is the given route, or a route inside it. For the `from`
+    and `to` of a transition, and for `currentRoute`.
+
+    @method isWithin
+    @param {RouteInfo|null} routeInfo
+    @param {String|RouteRef} route
+    @return {boolean}
+    @public
+  */
+  isWithin(routeInfo: RouteInfo | null | undefined, route: string | RouteRef): boolean {
+    let routeName = this.#fullRouteName(route);
+    for (let info = routeInfo; info; info = info.parent) {
+      if (info.name === routeName) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**

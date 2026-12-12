@@ -3,6 +3,9 @@ import { assert } from '@ember/debug';
 import type { Nullable } from '@ember/-internals/utility-types';
 import type { MatchCallback } from 'route-recognizer';
 import type { EngineInfo, EngineRouteInfo } from './engines';
+import type { LinksFor, MapChildren, MountDef, RouteMap, RouteRef } from '../map';
+import { hasImplicitIndex, isRouteMap, mapInfo } from '../map';
+import { RefScope } from './ref-scope';
 
 let uuid = 0;
 
@@ -18,7 +21,15 @@ export interface MountOptions {
   path?: string;
   as?: string;
   resetNamespace?: boolean;
+  routes?: (this: DSL) => void;
+  /** For an engine that is found by name, when its route map has external links. */
+  links?: Readonly<Record<string, RouteRef | string>>;
 }
+
+// A host that has no `RouteMap` itself gives the names of its routes.
+type LinksOption<C> = keyof LinksFor<C> extends never
+  ? { links?: undefined }
+  : { links: LinksFor<C, string> };
 
 export interface DSLCallback {
   (this: DSL): void;
@@ -32,6 +43,10 @@ export interface DSL {
 
   mount(name: string): void;
   mount(name: string, options: MountOptions): void;
+  mount<C extends MapChildren>(
+    name: string,
+    options: Omit<MountOptions, 'routes'> & { routes: RouteMap<C> } & LinksOption<C>
+  ): void;
 }
 
 function isCallback(value?: RouteOptions | DSLCallback): value is DSLCallback {
@@ -46,6 +61,15 @@ export interface DSLImplOptions {
   engineInfo?: EngineInfo;
   addRouteForEngine(name: string, routeOptions: EngineRouteInfo): void;
   resolveRouteMap(name: string): InternalFactory<any, any>;
+  refScope: RefScope;
+}
+
+type RefTree = RouteRef & { readonly [name: string]: RefTree };
+
+interface AnyMountOptions extends Omit<MountOptions, 'routes'> {
+  routes?: DSLCallback | RouteMap;
+  /** The mount in the `RouteMap` that has it. */
+  ref?: RouteRef;
 }
 
 export default class DSLImpl implements DSL {
@@ -126,6 +150,54 @@ export default class DSLImpl implements DSL {
     }
   }
 
+  /** Adds the routes of a `RouteMap`. */
+  draw(map: RouteMap): void {
+    this.#draw(map as unknown as RefTree, mapInfo(map).children, mapInfo(map).links ?? {});
+  }
+
+  #draw(refs: RefTree, children: MapChildren, links: NonNullable<MountDef['links']>): void {
+    let { refScope } = this.options;
+
+    for (let [name, def] of Object.entries(children)) {
+      if (def.kind === 'external') {
+        continue;
+      }
+
+      let ref = refs[name]!;
+      let options = { ...def.options };
+
+      if (def.kind === 'mount') {
+        this.#mount((options as MountDef['options']).engine ?? name, {
+          as: name,
+          path: options.path,
+          resetNamespace: options.resetNamespace,
+          routes: def.routes,
+          links: def.links ?? links,
+          ref,
+        });
+        continue;
+      }
+
+      assert(
+        `${ref} of ${refScope.label} has \`resetNamespace\`, which only works in the application's route map.`,
+        !options.resetNamespace || refScope.mountPoint === null
+      );
+      refScope.addRoute(ref, getFullName(this, name, options.resetNamespace));
+      let { children: grandchildren } = def;
+      if (grandchildren) {
+        this.route(name, options, function (this: DSL) {
+          (this as DSLImpl).#draw(ref, grandchildren, links);
+        });
+      } else {
+        this.route(name, options);
+      }
+    }
+
+    if (hasImplicitIndex(children)) {
+      refScope.addRoute(refs['index']!, getFullName(this, 'index'));
+    }
+  }
+
   push(
     url: string,
     name: string,
@@ -174,13 +246,15 @@ export default class DSLImpl implements DSL {
     };
   }
 
-  mount(_name: string, options: MountOptions = {}): void {
-    let engineRouteMap = this.options.resolveRouteMap(_name);
-    let name = _name;
+  mount(_name: string, options: Omit<AnyMountOptions, 'ref'> = {}): void {
+    this.#mount(_name, options);
+  }
 
-    if (options.as) {
-      name = options.as;
-    }
+  #mount(_name: string, options: AnyMountOptions): void {
+    let engineRouteMap: DSLCallback | RouteMap | undefined =
+      options.routes ?? this.options.resolveRouteMap(_name)?.class;
+    let name = options.as || _name;
+    let { path } = options;
 
     let fullName = getFullName(this, name, options.resetNamespace);
 
@@ -192,7 +266,13 @@ export default class DSLImpl implements DSL {
       parent: this.options.engineInfo,
     };
 
-    let path = options.path;
+    let refScope = new RefScope(fullName, this.options.refScope);
+    if (isRouteMap(engineRouteMap)) {
+      refScope.link(engineRouteMap, options.links ?? {});
+    }
+    if (options.ref) {
+      this.options.refScope.addMount(options.ref, refScope);
+    }
 
     if (typeof path !== 'string') {
       path = `/${name}`;
@@ -208,13 +288,17 @@ export default class DSLImpl implements DSL {
         this.options.engineInfo = engineInfo;
       }
 
-      let optionsForChild = Object.assign({ engineInfo }, this.options);
+      let optionsForChild = Object.assign({ engineInfo }, this.options, { refScope });
       let childDSL = new DSLImpl(fullName, optionsForChild);
 
       createRoute(childDSL, 'loading');
       createRoute(childDSL, 'error', { path: dummyErrorRoute });
 
-      engineRouteMap.class.call(childDSL);
+      if (isRouteMap(engineRouteMap)) {
+        childDSL.draw(engineRouteMap);
+      } else {
+        engineRouteMap.call(childDSL);
+      }
 
       callback = childDSL.generate();
 
