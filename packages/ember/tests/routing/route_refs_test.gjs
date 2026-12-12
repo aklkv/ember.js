@@ -325,6 +325,7 @@ module('Route references', function (hooks) {
     assert.dom('#sort').hasText('old');
     assert.dom('#old').hasClass('active');
     assert.dom('#default').doesNotHaveClass('active');
+    assert.strictEqual(hrefOf('#sticky'), '/blog?sort=old', 'a link keeps the sticky value');
 
     await visit('/about');
     await owners.blog.router.transitionTo(blogIndex);
