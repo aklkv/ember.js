@@ -14,6 +14,7 @@ import { setComponentTemplate } from '@glimmer/manager';
 import templateOnly from '@ember/component/template-only';
 import GlimmerishComponent from '@glimmer/component';
 
+import { on } from '@ember/modifier';
 import { run } from '@ember/runloop';
 import { associateDestroyableChild, registerDestructor } from '@glimmer/destroyable';
 import { renderComponent } from '../../lib/renderer';
@@ -662,39 +663,78 @@ moduleFor(
       assert.strictEqual(this.element.querySelector('#content')?.textContent, 'from-helper');
     }
 
-    '@test KNOWN LIMITATION: a value read inside a modifier install throws'(
-      assert: QUnit['assert']
-    ) {
-      /**
-       * Modifiers install when the transaction commits, after the VM is done.
-       *
-       * RFC #1200 documents this limitation.
-       */
+    '@test a modifier reads the nearest provider when it installs'(assert: QUnit['assert']) {
       const ctx = createContext<string>();
-
-      let caught: Error | undefined;
-      const stash = defineSimpleModifier((_element: Element) => {
-        try {
-          void ctx.value;
-        } catch (e) {
-          caught = e as Error;
-        }
-      });
+      const seen: string[] = [];
+      const read = defineSimpleModifier(() => seen.push(ctx.value));
 
       let Root = setComponentTemplate(
         precompileTemplate(
-          '<ctx.Provide @value="from-modifier"><div {{stash}}>x</div></ctx.Provide>',
-          { strictMode: true, scope: () => ({ ctx, stash }) }
+          '<ctx.Provide @value="outer"><div {{read}}></div><ctx.Provide @value="inner"><div {{read}}></div></ctx.Provide></ctx.Provide>',
+          { strictMode: true, scope: () => ({ ctx, read }) }
         ),
         templateOnly()
       );
 
       this.renderComponent(Root);
-      assert.ok(caught, 'the value read in modifier install threw');
-      assert.ok(
-        /outside of rendering/.test(caught?.message ?? ''),
-        `error mentions outside-of-rendering, got: ${caught?.message}`
+      assert.deepEqual(seen.sort(), ['inner', 'outer']);
+    }
+
+    '@test a modifier takes a value as an argument'(assert: QUnit['assert']) {
+      const ctx = createContext<string>();
+      const seen: string[] = [];
+      const read = defineSimpleModifier((_element: Element, [value]: [string]) => seen.push(value));
+
+      let Root = setComponentTemplate(
+        precompileTemplate(
+          '<ctx.Provide @value="direct"><div {{read ctx.value}}></div>{{#let ctx.value as |value|}}<div {{read value}}></div>{{/let}}</ctx.Provide>',
+          { strictMode: true, scope: () => ({ ctx, read }) }
+        ),
+        templateOnly()
       );
+
+      this.renderComponent(Root);
+      assert.deepEqual(seen, ['direct', 'direct']);
+    }
+
+    '@test {{on}} takes a handler from a value'(assert: QUnit['assert']) {
+      let clicks = 0;
+      const ctx = createContext<{ press: () => void }>();
+      const value = { press: () => clicks++ };
+
+      let Root = setComponentTemplate(
+        precompileTemplate(
+          '<ctx.Provide @value={{value}}><button type="button" {{on "click" ctx.value.press}}></button></ctx.Provide>',
+          { strictMode: true, scope: () => ({ ctx, value, on }) }
+        ),
+        templateOnly()
+      );
+
+      this.renderComponent(Root);
+      this.element.querySelector('button')!.click();
+      assert.strictEqual(clicks, 1);
+    }
+
+    '@test a modifier that updates reads the nearest provider'(assert: QUnit['assert']) {
+      class State {
+        @tracked name = 'first';
+      }
+      const state = new State();
+      const ctx = createContext<string>();
+      const seen: string[] = [];
+      const read = defineSimpleModifier(() => seen.push(ctx.value));
+
+      let Root = setComponentTemplate(
+        precompileTemplate(
+          '<ctx.Provide @value={{state.name}}><div {{read}}></div></ctx.Provide>',
+          { strictMode: true, scope: () => ({ ctx, state, read }) }
+        ),
+        templateOnly()
+      );
+
+      this.renderComponent(Root);
+      runTask(() => (state.name = 'second'));
+      assert.deepEqual(seen, ['first', 'second']);
     }
 
     '@test explicit @value={{undefined}} provides undefined (not "no provider")'(

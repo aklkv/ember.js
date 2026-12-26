@@ -21,9 +21,20 @@ import { UPDATE_TAG as updateTag } from '@glimmer/validator/lib/validators';
 
 import DebugRenderTree from './debug-render-tree';
 import { DOMChangesImpl, DOMTreeConstruction } from './dom/helper';
+import { swapDynamicScopeSource } from './scope';
 import { isArgumentError } from './vm/arguments';
 
 export const TRANSACTION: TransactionSymbol = Symbol('TRANSACTION') as TransactionSymbol;
+
+function atModifier({ dynamicScope }: ModifierInstance, callback: () => void) {
+  let previous = swapDynamicScopeSource({ dynamicScope: () => dynamicScope });
+
+  try {
+    callback();
+  } finally {
+    swapDynamicScopeSource(previous);
+  }
+}
 
 class TransactionImpl implements Transaction {
   public scheduledInstallModifiers: ModifierInstance[] = [];
@@ -60,12 +71,13 @@ class TransactionImpl implements Transaction {
 
     let { scheduledInstallModifiers, scheduledUpdateModifiers } = this;
 
-    for (const { manager, state, definition } of scheduledInstallModifiers) {
+    for (const modifier of scheduledInstallModifiers) {
+      const { manager, state, definition } = modifier;
       let modifierTag = manager.getTag(state);
 
       if (modifierTag !== null) {
         let tag = track(
-          () => manager.install(state),
+          () => atModifier(modifier, () => manager.install(state)),
           DEBUG &&
             `- While rendering:\n  (instance of a \`${
               definition.resolvedName || manager.getDebugName(definition.state)
@@ -73,16 +85,17 @@ class TransactionImpl implements Transaction {
         );
         updateTag(modifierTag, tag);
       } else {
-        manager.install(state);
+        atModifier(modifier, () => manager.install(state));
       }
     }
 
-    for (const { manager, state, definition } of scheduledUpdateModifiers) {
+    for (const modifier of scheduledUpdateModifiers) {
+      const { manager, state, definition } = modifier;
       let modifierTag = manager.getTag(state);
 
       if (modifierTag !== null) {
         let tag = track(
-          () => manager.update(state),
+          () => atModifier(modifier, () => manager.update(state)),
           DEBUG &&
             `- While rendering:\n  (instance of a \`${
               definition.resolvedName || manager.getDebugName(definition.state)
@@ -90,7 +103,7 @@ class TransactionImpl implements Transaction {
         );
         updateTag(modifierTag, tag);
       } else {
-        manager.update(state);
+        atModifier(modifier, () => manager.update(state));
       }
     }
   }

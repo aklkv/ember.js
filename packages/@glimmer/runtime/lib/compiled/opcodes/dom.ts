@@ -187,6 +187,7 @@ APPEND_OPCODES.add(VM_MODIFIER_OP, (vm, { op1: handle }) => {
     manager,
     state,
     definition,
+    dynamicScope: vm.dynamicScope(),
   };
 
   let operations = expect(
@@ -219,6 +220,7 @@ APPEND_OPCODES.add(VM_DYNAMIC_MODIFIER_OP, (vm) => {
 
   let { constructing } = vm.tree();
   let initialOwner = vm.getOwner();
+  let dynamicScope = vm.dynamicScope();
 
   let instanceRef = createComputeRef(() => {
     let value = valueForRef(ref);
@@ -287,6 +289,7 @@ APPEND_OPCODES.add(VM_DYNAMIC_MODIFIER_OP, (vm) => {
       manager,
       state,
       definition,
+      dynamicScope,
     };
   });
 
